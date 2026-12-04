@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Tracking Filter - Flying Love &amp; High-FPS Async</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05050a; color: #fff; font-family: system-ui, sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { max-width: 100vw; max-height: 100vh; background: #000; }
+  #start { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center;
+           justify-content: center; gap: 14px; background: #05050a; text-align: center; padding: 20px; }
+  #start h1 { margin: 0; font-size: 1.5rem; }
+  #start ul { list-style: none; padding: 0; margin: 0; font-size: 1.1rem; line-height: 1.9; }
+  button { font: inherit; border: 0; border-radius: 10px; padding: 12px 22px; cursor: pointer;
+           background: #ff3df2; color: #fff; font-weight: 600; }
+  #ctrl { position: fixed; top: 8px; right: 8px; z-index: 4; display: none; gap: 6px; }
+  #ctrl button { padding: 8px 12px; font-size: .85rem; background: rgba(0,0,0,.55); border: 1px solid #ffffff55; }
+  #msg { min-height: 1.4em; color: #ffb3f8; max-width: 520px; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" width="1280" height="720"></canvas></div>
+<video id="v" playsinline muted style="display:none"></video>
+
+<div id="ctrl">
+  <button id="bM">Mirror</button>
+  <button id="bC">Kamera</button>
+  <button id="bF">Fullscreen</button>
+</div>
+
+<div id="start">
+  <h1>Hand Tracking Filter</h1>
+  <ul>
+    <li>👎 &nbsp;Extreme Thunderstorm</li>
+    <li>🫶 &nbsp;Flying Love (dua tangan)</li>
+    <li>🤘 &nbsp;Cyberpunk Laser Club</li>
+    <li>👍 &nbsp;Golden Party</li>
+  </ul>
+  <button id="go">Mulai Kamera</button>
+  <div id="msg">Butuh internet untuk memuat model tangan. Izinkan akses kamera saat diminta.</div>
+</div>
+
+<script type="module">
+
+const $ = id => document.getElementById(id);
+const video = $("v"), cv = $("c"), ctx = cv.getContext("2d");
+const CONN = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+              [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+let landmarker = null, stream = null;
+let mirror = true, facing = "user";
+let W = 1280, H = 720;
+
+// ---------------------------------------------------------------- setup
+const VER = "0.10.14";
+const LIBS = [
+  `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}/vision_bundle.mjs`,
+  `https://unpkg.com/@mediapipe/tasks-vision@${VER}/vision_bundle.mjs`,
+  `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}/+esm`,
+];
+const WASMS = [
+  `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}/wasm`,
+  `https://unpkg.com/@mediapipe/tasks-vision@${VER}/wasm`,
+];
+const MODELS = [
+  "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+  "hand_landmarker.task", // cadangan: taruh file model di folder yang sama dengan index.html
+];
+let HandLandmarker, FilesetResolver;
+const errText = e => (e && e.message) ? e.message : String(e);
+const setMsg = t => { $("msg").textContent = t; };
+
+async function loadLib() {
+  let last;
+  for (const u of LIBS) {
+    try {
+      const m = await import(u);
+      if (m.HandLandmarker && m.FilesetResolver) { HandLandmarker = m.HandLandmarker; FilesetResolver = m.FilesetResolver; return; }
+    } catch (e) { last = e; }
+  }
+  throw new Error("Library MediaPipe gagal dimuat (" + errText(last) + ")");
+}
+
+async function loadModel() {
+  let last;
+  for (const u of MODELS) {
+    try {
+      const r = await fetch(u);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return new Uint8Array(await r.arrayBuffer());
+    } catch (e) { last = e; }
+  }
+  throw new Error("Model tangan gagal diunduh (" + errText(last) + ")");
+}
+
+async function initModel() {
+  setMsg("1/3 Memuat library...");
+  await loadLib();
+  setMsg("2/3 Mengunduh model tangan...");
+  const buf = await loadModel();
+  setMsg("3/3 Menyiapkan deteksi tangan...");
+  let last;
+  for (const base of WASMS) {
+    for (const delegate of ["GPU", "CPU"]) {
+      try {
+        const fileset = await FilesetResolver.forVisionTasks(base);
+        landmarker = await HandLandmarker.createFromOptions(fileset, {
+          baseOptions: { modelAssetBuffer: buf, delegate }, runningMode: "VIDEO", numHands: 2 });
+        return;
+      } catch (e) { last = e; }
+    }
+  }
+  throw new Error("MediaPipe gagal dijalankan (" + errText(last) + ")");
+}
+
+async function startCam() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  video.srcObject = stream;
+  await video.play();
+  W = cv.width = video.videoWidth || 1280;
+  H = cv.height = video.videoHeight || 720;
+  rain.d = null;
+}
+
+$("go").onclick = async () => {
+  const msg = $("msg"); $("go").disabled = true;
+  try {
+    await initModel();
+    setMsg("Membuka kamera...");
+    await startCam();
+    $("start").style.display = "none";
+    $("ctrl").style.display = "flex";
+    requestAnimationFrame(loop);
+  } catch (e) {
+    $("go").disabled = false;
+    msg.textContent = "Gagal: " + errText(e) +
+      (location.protocol === "file:" ? " | Di HP, file ini harus dibuka lewat alamat https (mis. GitHub Pages)." : "");
+  }
+};
+$("bM").onclick = () => mirror = !mirror;
+$("bC").onclick = async () => { facing = facing === "user" ? "environment" : "user"; try { await startCam(); } catch (e) {} };
+$("bF").onclick = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); };
+addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if (k === "m") $("bM").onclick();
+  if (k === "c") $("bC").onclick();
+  if (k === "f") $("bF").onclick();
+});
+
+// ---------------------------------------------------------------- gesture
+function classify(p) {
+  const up = (tip, pip) => p[tip].y < p[pip].y;
+  const idx = up(8, 6), mid = up(12, 10), ring = up(16, 14), pinky = up(20, 18);
+  if (idx && pinky && !mid && !ring) return "ROCK";
+  if (!(idx || mid || ring || pinky)) {
+    if (p[4].y < p[3].y && p[3].y < p[2].y && p[4].y < p[5].y - 0.04) return "THUMBS_UP";
+    if (p[4].y > p[3].y && p[3].y > p[2].y && p[4].y > p[5].y + 0.04) return "THUMBS_DOWN";
+  }
+  return "OTHER";
+}
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+function heartHands(px) {
+  if (px.length !== 2) return false;
+  const [a, b] = px;
+  const size = Math.max(dist(a[0], a[9]), dist(b[0], b[9]), 1e-6);
+  return dist(a[4], b[4]) < 1.0 * size && dist(a[8], b[8]) < 1.2 * size;
+}
+
+// ---------------------------------------------------------------- efek
+const rnd = (a, b) => a + Math.random() * (b - a);
+const overlay = (color, alpha) => { ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.fillRect(0, 0, W, H); ctx.restore(); };
+
+const rain = { d: null, draw() {
+  if (!this.d) this.d = Array.from({ length: 220 }, () => ({ x: rnd(0, W), y: rnd(0, H), s: rnd(18, 40) }));
+  ctx.save(); ctx.strokeStyle = "rgba(220,240,255,.8)"; ctx.lineWidth = 1.2; ctx.beginPath();
+  for (const r of this.d) {
+    r.y += r.s; r.x -= 4;
+    if (r.y > H) { r.y = 0; r.x = rnd(0, W); }
+    ctx.moveTo(r.x, r.y); ctx.lineTo(r.x - 4, r.y + r.s);
+  }
+  ctx.stroke(); ctx.restore();
+} };
+
+const bolt = { pts: null, ttl: 0, flash: 0, draw() {
+  if (this.ttl <= 0 && Math.random() < 0.04) {
+    let x = rnd(W / 6, W * 5 / 6), y = 0; const pts = [[x, y]];
+    while (y < H * 0.85) { x += rnd(-45, 45); y += rnd(25, 60); pts.push([x, y]); }
+    this.pts = pts; this.ttl = 5; this.flash = 1;
+  }
+  if (this.ttl > 0) {
+    ctx.save(); ctx.lineJoin = "round";
+    ctx.beginPath(); this.pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.strokeStyle = "rgba(160,220,255,1)"; ctx.shadowColor = "#9fd8ff"; ctx.shadowBlur = 30; ctx.lineWidth = 8; ctx.stroke();
+    ctx.shadowBlur = 0; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.restore();
+    if (this.flash > 0) { overlay("#fff", 0.35 * this.flash); this.flash -= 0.3; }
+    this.ttl--;
+  }
+} };
+
+function heartPath(cx, cy, s) {
+  ctx.beginPath();
+  for (let i = 0; i <= 28; i++) {
+    const t = i / 28 * Math.PI * 2;
+    const x = 16 * Math.sin(t) ** 3;
+    const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+    i ? ctx.lineTo(cx + x * s / 16, cy + y * s / 16) : ctx.moveTo(cx + x * s / 16, cy + y * s / 16);
+  }
+  ctx.closePath();
+}
+const hearts = { p: [],
+  spawn(x, y, n = 1) { for (let i = 0; i < n; i++) this.p.push({ x: x + rnd(-25, 25), y, vx: rnd(-.8, .8), vy: rnd(-4.5, -1.5), s: rnd(8, 22), life: 1 }); },
+  draw() {
+    const alive = [];
+    ctx.save(); ctx.shadowColor = "#d33cff"; ctx.shadowBlur = 16;
+    for (const q of this.p) {
+      q.x += q.vx; q.y += q.vy; q.life -= 0.012;
+      if (q.life > 0 && q.y > -30) {
+        alive.push(q);
+        heartPath(q.x, q.y, q.s);
+        ctx.fillStyle = "#ff78ff"; ctx.fill();
+        ctx.shadowBlur = 0; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; ctx.stroke(); ctx.shadowBlur = 16;
+      }
+    }
+    ctx.restore();
+    this.p = alive.slice(-400);
+  } };
+
+const confetti = { p: [], cols: ["#ffd700", "#ffa500", "#ffffff", "#ffdc50", "#78c83c"],
+  draw() {
+    for (let i = 0; i < 6; i++) this.p.push({ x: rnd(0, W), y: -10, vx: rnd(-1.5, 1.5), vy: rnd(4, 9), s: rnd(4, 9), c: this.cols[(Math.random() * 5) | 0] });
+    const alive = [];
+    for (const q of this.p) {
+      q.x += q.vx; q.y += q.vy;
+      if (q.y < H + 10) { alive.push(q); ctx.fillStyle = q.c; ctx.fillRect(q.x, q.y, q.s, q.s / 2 + 2); }
+    }
+    this.p = alive.slice(-500);
+  } };
+
+function laserClub(t) {
+  overlay("#3c145a", 0.55);
+  const cols = ["#ff00ff", "#ffff00", "#00ff78", "#3c3cff", "#ff8c00"];
+  const cx = W / 2;
+  ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.lineWidth = 4;
+  for (let i = 0; i < 10; i++) {
+    const ang = Math.sin(t * 1.6 + i) * 0.9 + (i - 5) * 0.12;
+    ctx.strokeStyle = cols[i % 5]; ctx.shadowColor = cols[i % 5]; ctx.shadowBlur = 14;
+    ctx.beginPath(); ctx.moveTo(cx, 40); ctx.lineTo(cx + Math.tan(ang) * H, H); ctx.stroke();
+  }
+  ctx.restore();
+  ctx.fillStyle = "#cfcfcf"; ctx.beginPath(); ctx.arc(cx, 40, 28, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "#777"; ctx.lineWidth = 1;
+  for (let k = 0; k < 6; k++) { ctx.beginPath(); ctx.moveTo(cx - 28, 28 + k * 9); ctx.lineTo(cx + 28, 28 + k * 9); ctx.stroke(); }
+  const bars = 32, bw = W / bars;
+  for (let i = 0; i < bars; i++) {
+    const bh = (0.5 + 0.5 * Math.sin(t * 6 + i * 0.7)) * rnd(0.4, 1) * H * 0.22;
+    ctx.fillStyle = `hsl(${(i / bars) * 330},100%,55%)`;
+    ctx.fillRect(i * bw + 2, H - bh, bw - 4, bh);
+  }
+}
+
+function neonHand(px, color) {
+  ctx.save(); ctx.lineCap = "round";
+  ctx.strokeStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 18; ctx.lineWidth = 5;
+  ctx.beginPath(); for (const [a, b] of CONN) { ctx.moveTo(px[a][0], px[a][1]); ctx.lineTo(px[b][0], px[b][1]); } ctx.stroke();
+  ctx.shadowBlur = 0; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+  ctx.beginPath(); for (const [a, b] of CONN) { ctx.moveTo(px[a][0], px[a][1]); ctx.lineTo(px[b][0], px[b][1]); } ctx.stroke();
+  ctx.fillStyle = color; for (const q of px) { ctx.beginPath(); ctx.arc(q[0], q[1], 4, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- loop
+let hands = [], lastVT = -1, active = "NONE", miss = 0, fps = 0, lastT = performance.now();
+const t0 = performance.now();
+const NEON = { STORM: "#50c8ff", LOVE: "#ff50ff", CYBERPUNK: "#00ffff", PARTY: "#ffdc00", NONE: "#00ff78" };
+const LABEL = { STORM: "FILTER: EXTREME THUNDERSTORM", LOVE: "FILTER: FLYING LOVE",
+                CYBERPUNK: "FILTER: CYBERPUNK LASER CLUB", PARTY: "FILTER: GOLDEN PARTY" };
+
+function loop() {
+  requestAnimationFrame(loop);
+  if (video.readyState < 2) return;
+
+  if (landmarker && video.currentTime !== lastVT) {
+    lastVT = video.currentTime;
+    try { hands = landmarker.detectForVideo(video, performance.now()).landmarks; } catch (e) { hands = []; }
+  }
+
+  // video (mirror opsional)
+  ctx.save();
+  if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
+  ctx.drawImage(video, 0, 0, W, H);
+  ctx.restore();
+
+  const px = hands.map(h => h.map(p => [(mirror ? 1 - p.x : p.x) * W, p.y * H]));
+  const gs = hands.map(classify);
+
+  let next = "NONE";
+  if (heartHands(px)) next = "LOVE";
+  else if (gs.includes("ROCK")) next = "CYBERPUNK";
+  else if (gs.includes("THUMBS_UP")) next = "PARTY";
+  else if (gs.includes("THUMBS_DOWN")) next = "STORM";
+  // tahan filter beberapa frame supaya tidak berkedip
+  if (next !== "NONE") { active = next; miss = 0; }
+  else if (++miss > 8) { active = "NONE"; }
+
+  const t = (performance.now() - t0) / 1000;
+  if (active === "STORM") { overlay("#2878b4", 0.45); rain.draw(); bolt.draw(); }
+  else if (active === "LOVE") {
+    overlay("#ff3cbe", 0.35);
+    for (const h of px) for (const i of [4, 8, 12, 16, 20]) hearts.spawn(h[i][0], h[i][1], 1);
+    hearts.draw();
+  } else if (active === "PARTY") { overlay("#ff8c1e", 0.25); confetti.draw(); }
+  else if (active === "CYBERPUNK") laserClub(t);
+  else hearts.p.length = 0;
+
+  for (const h of px) neonHand(h, NEON[active]);
+
+  if (active !== "NONE") {
+    ctx.font = "600 " + Math.round(H * 0.045) + "px system-ui, sans-serif";
+    ctx.fillStyle = "#fff"; ctx.shadowColor = "#000"; ctx.shadowBlur = 6;
+    ctx.fillText(LABEL[active], 14, H * 0.07); ctx.shadowBlur = 0;
+  }
+
+  const now = performance.now();
+  fps = 0.9 * fps + 0.1 * (1000 / Math.max(now - lastT, 1)); lastT = now;
+  const bh = Math.round(H * 0.045);
+  ctx.fillStyle = "rgba(0,0,0,.8)"; ctx.fillRect(0, H - bh, W, bh);
+  ctx.font = Math.round(bh * 0.55) + "px system-ui, sans-serif"; ctx.fillStyle = "#fff";
+  ctx.fillText(`FPS: ${Math.round(fps)} | [Async] | [M] Mirror ${mirror ? "ON" : "OFF"} | [F] Fullscreen | [C] Kamera`, 10, H - bh * 0.3);
+}
+</script>
+</body>
+</html>
