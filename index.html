@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hand Tracking Filter - Flying Love &amp; High-FPS Async</title>
+<title>Hand Tracking Filter</title>
 <style>
   html, body { margin: 0; height: 100%; background: #05050a; color: #fff; font-family: system-ui, sans-serif; overflow: hidden; }
   #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
@@ -24,7 +24,6 @@
 <video id="v" playsinline muted style="display:none"></video>
 
 <div id="ctrl">
-  <button id="bM">Mirror</button>
   <button id="bC">Kamera</button>
   <button id="bF">Fullscreen</button>
 </div>
@@ -32,10 +31,8 @@
 <div id="start">
   <h1>Hand Tracking Filter</h1>
   <ul>
-    <li>👎 &nbsp;Extreme Thunderstorm</li>
-    <li>🫶 &nbsp;Flying Love (dua tangan)</li>
-    <li>🤘 &nbsp;Cyberpunk Laser Club</li>
-    <li>👍 &nbsp;Golden Party</li>
+    <li>🫶 &nbsp;(pakai dua tangan)</li>
+    <li>🤘</li>
   </ul>
   <button id="go">Mulai Kamera</button>
   <div id="msg">Butuh internet untuk memuat model tangan. Izinkan akses kamera saat diminta.</div>
@@ -140,12 +137,10 @@ $("go").onclick = async () => {
       (location.protocol === "file:" ? " | Di HP, file ini harus dibuka lewat alamat https (mis. GitHub Pages)." : "");
   }
 };
-$("bM").onclick = () => mirror = !mirror;
 $("bC").onclick = async () => { facing = facing === "user" ? "environment" : "user"; try { await startCam(); } catch (e) {} };
 $("bF").onclick = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); };
 addEventListener("keydown", e => {
   const k = e.key.toLowerCase();
-  if (k === "m") $("bM").onclick();
   if (k === "c") $("bC").onclick();
   if (k === "f") $("bF").onclick();
 });
@@ -162,11 +157,23 @@ function classify(p) {
   return "OTHER";
 }
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-function heartHands(px) {
+function handsNear(px) {
   if (px.length !== 2) return false;
   const [a, b] = px;
   const size = Math.max(dist(a[0], a[9]), dist(b[0], b[9]), 1e-6);
-  return dist(a[4], b[4]) < 1.0 * size && dist(a[8], b[8]) < 1.2 * size;
+  return dist(a[9], b[9]) < 2.8 * size;
+}
+const handSize = (a, b) => Math.max(dist(a[0], a[9]), dist(b[0], b[9]), 1e-6);
+// 🫶 : ujung jempol saling dekat & ujung telunjuk saling dekat (dibuat longgar)
+function heartHands(px) {
+  if (px.length !== 2) return false;
+  const [a, b] = px, size = handSize(a, b);
+  return dist(a[4], b[4]) < 1.6 * size && dist(a[8], b[8]) < 2.0 * size;
+}
+// dua tangan dengan jempol berdekatan = kemungkinan besar sedang membuat hati
+function thumbsClose(px) {
+  if (px.length !== 2) return false;
+  return dist(px[0][4], px[1][4]) < 2.2 * handSize(px[0], px[1]);
 }
 
 // ---------------------------------------------------------------- efek
@@ -276,8 +283,6 @@ function neonHand(px, color) {
 let hands = [], lastVT = -1, active = "NONE", miss = 0, fps = 0, lastT = performance.now();
 const t0 = performance.now();
 const NEON = { STORM: "#50c8ff", LOVE: "#ff50ff", CYBERPUNK: "#00ffff", PARTY: "#ffdc00", NONE: "#00ff78" };
-const LABEL = { STORM: "FILTER: EXTREME THUNDERSTORM", LOVE: "FILTER: FLYING LOVE",
-                CYBERPUNK: "FILTER: CYBERPUNK LASER CLUB", PARTY: "FILTER: GOLDEN PARTY" };
 
 function loop() {
   requestAnimationFrame(loop);
@@ -298,10 +303,9 @@ function loop() {
   const gs = hands.map(classify);
 
   let next = "NONE";
+  const two = handsNear(px) || thumbsClose(px); // dua tangan berdekatan -> jangan baca sebagai jempol
   if (heartHands(px)) next = "LOVE";
   else if (gs.includes("ROCK")) next = "CYBERPUNK";
-  else if (gs.includes("THUMBS_UP")) next = "PARTY";
-  else if (gs.includes("THUMBS_DOWN")) next = "STORM";
   // tahan filter beberapa frame supaya tidak berkedip
   if (next !== "NONE") { active = next; miss = 0; }
   else if (++miss > 8) { active = "NONE"; }
@@ -318,18 +322,13 @@ function loop() {
 
   for (const h of px) neonHand(h, NEON[active]);
 
-  if (active !== "NONE") {
-    ctx.font = "600 " + Math.round(H * 0.045) + "px system-ui, sans-serif";
-    ctx.fillStyle = "#fff"; ctx.shadowColor = "#000"; ctx.shadowBlur = 6;
-    ctx.fillText(LABEL[active], 14, H * 0.07); ctx.shadowBlur = 0;
-  }
 
   const now = performance.now();
   fps = 0.9 * fps + 0.1 * (1000 / Math.max(now - lastT, 1)); lastT = now;
   const bh = Math.round(H * 0.045);
   ctx.fillStyle = "rgba(0,0,0,.8)"; ctx.fillRect(0, H - bh, W, bh);
   ctx.font = Math.round(bh * 0.55) + "px system-ui, sans-serif"; ctx.fillStyle = "#fff";
-  ctx.fillText(`FPS: ${Math.round(fps)} | [Async] | [M] Mirror ${mirror ? "ON" : "OFF"} | [F] Fullscreen | [C] Kamera`, 10, H - bh * 0.3);
+  ctx.fillText(`FPS: ${Math.round(fps)} | [Async] | [F] Fullscreen | [C] Kamera | ${gs.join(",") || "-"}`, 10, H - bh * 0.3);
 }
 </script>
 </body>
