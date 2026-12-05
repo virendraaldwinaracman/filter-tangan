@@ -153,18 +153,19 @@ addEventListener("keydown", e => {
 // ---------------------------------------------------------------- gesture
 const FN = ["Jempol", "Telunjuk", "Tengah", "Manis", "Kelingking"];
 const NAMES = { LOVE: "Love jari", METAL: "Metal", PALM: "Telapak", DOWN: "Jempol bawah", INDEX: "Telunjuk atas", OTHER: "-" };
-const D = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const D = (a, b) => Math.hypot((a.x - b.x) * W, (a.y - b.y) * H);
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 function analyse(p) {
   const palm = D(p[0], p[9]) || 1;
-  const ex = (t, q) => D(p[0], p[t]) > D(p[0], p[q]) * 1.12;
+  const ex = (t, q) => D(p[0], p[t]) > D(p[0], p[q]) * 1.05;
   const f = [D(p[0], p[4]) > D(p[0], p[3]) * 1.05 && D(p[4], p[5]) > .55 * palm, ex(8, 6), ex(12, 10), ex(16, 14), ex(20, 18)];
   const [, i, m, r, k] = f, n = f.filter(Boolean).length;
   let g = "OTHER";
-  if (D(p[4], p[8]) < .4 * palm && !m && !r && !k) g = "LOVE";
+  const folded = !i && !m && !r && !k;
+  if (folded && p[4].y > p[5].y + .03 && p[4].y > p[3].y) g = "DOWN";                 // jempol bawah (kepalan)
+  else if (D(p[4], p[8]) < .4 * palm && !m && !r && !k && D(p[0], p[4]) > 1.25 * palm && D(p[0], p[8]) > 1.2 * palm) g = "LOVE"; // love jari (bukan kepalan)
   else if (i && k && !m && !r) g = "METAL";
   else if (i && m && r && k) g = "PALM";
-  else if (!i && !m && !r && !k && p[4].y > p[5].y + .05 && p[4].y > p[3].y) g = "DOWN";
   else if (i && !m && !r && !k) g = "INDEX";
   return { g, n, f };
 }
