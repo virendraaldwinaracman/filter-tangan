@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hand Tracking Filter</title>
+<title>Retrolens Efek</title>
 <style>
   html, body { margin: 0; height: 100%; background: #05050a; color: #fff; font-family: system-ui, sans-serif; overflow: hidden; }
   #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
@@ -24,6 +24,7 @@
 <video id="v" playsinline muted style="display:none"></video>
 
 <div id="ctrl">
+  <button id="bS">Suara ON</button>
   <button id="bC">Kamera</button>
   <button id="bF">Fullscreen</button>
 </div>
@@ -31,8 +32,11 @@
 <div id="start">
   <h1>Hand Tracking Filter</h1>
   <ul>
-    <li>🫶 &nbsp;(pakai dua tangan)</li>
-    <li>🤘</li>
+    <li>👎 hujan + petir</li>
+    <li>🤏 love jari &nbsp;|&nbsp; 🫶 love dua tangan</li>
+    <li>🤘 disko + laser</li>
+    <li>☝️ petir dari jari &nbsp;|&nbsp; 🖐️🖐️ aura api</li>
+    <li style="font-size:.9rem;opacity:.8">Gestur sama dua tangan = versi MAX</li>
   </ul>
   <button id="go">Mulai Kamera</button>
   <div id="msg">Butuh internet untuk memuat model tangan. Izinkan akses kamera saat diminta.</div>
@@ -123,6 +127,7 @@ async function startCam() {
 }
 
 $("go").onclick = async () => {
+  try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
   const msg = $("msg"); $("go").disabled = true;
   try {
     await initModel();
@@ -146,189 +151,193 @@ addEventListener("keydown", e => {
 });
 
 // ---------------------------------------------------------------- gesture
-function classify(p) {
-  const up = (tip, pip) => p[tip].y < p[pip].y;
-  const idx = up(8, 6), mid = up(12, 10), ring = up(16, 14), pinky = up(20, 18);
-  if (idx && pinky && !mid && !ring) return "ROCK";
-  if (!(idx || mid || ring || pinky)) {
-    if (p[4].y < p[3].y && p[3].y < p[2].y && p[4].y < p[5].y - 0.04) return "THUMBS_UP";
-    if (p[4].y > p[3].y && p[3].y > p[2].y && p[4].y > p[5].y + 0.04) return "THUMBS_DOWN";
-  }
-  return "OTHER";
-}
+const FN = ["Jempol", "Telunjuk", "Tengah", "Manis", "Kelingking"];
+const NAMES = { LOVE: "Love jari", METAL: "Metal", PALM: "Telapak", DOWN: "Jempol bawah", INDEX: "Telunjuk atas", OTHER: "-" };
+const D = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-function handsNear(px) {
-  if (px.length !== 2) return false;
-  const [a, b] = px;
-  const size = Math.max(dist(a[0], a[9]), dist(b[0], b[9]), 1e-6);
-  return dist(a[9], b[9]) < 2.8 * size;
+function analyse(p) {
+  const palm = D(p[0], p[9]) || 1;
+  const ex = (t, q) => D(p[0], p[t]) > D(p[0], p[q]) * 1.12;
+  const f = [D(p[0], p[4]) > D(p[0], p[3]) * 1.05 && D(p[4], p[5]) > .55 * palm, ex(8, 6), ex(12, 10), ex(16, 14), ex(20, 18)];
+  const [, i, m, r, k] = f, n = f.filter(Boolean).length;
+  let g = "OTHER";
+  if (D(p[4], p[8]) < .4 * palm && !m && !r && !k) g = "LOVE";
+  else if (i && k && !m && !r) g = "METAL";
+  else if (i && m && r && k) g = "PALM";
+  else if (!i && !m && !r && !k && p[4].y > p[5].y + .05 && p[4].y > p[3].y) g = "DOWN";
+  else if (i && !m && !r && !k) g = "INDEX";
+  return { g, n, f };
 }
-const handSize = (a, b) => Math.max(dist(a[0], a[9]), dist(b[0], b[9]), 1e-6);
-// 🫶 : ujung jempol saling dekat & ujung telunjuk saling dekat (dibuat longgar)
-function heartHands(px) {
+function heartHands(px) {   // 🫶 dua tangan
   if (px.length !== 2) return false;
-  const [a, b] = px, size = handSize(a, b);
-  return dist(a[4], b[4]) < 1.6 * size && dist(a[8], b[8]) < 2.0 * size;
+  const [a, b] = px, s = Math.max(dist(a[0], a[9]), dist(b[0], b[9]), 1e-6);
+  return dist(a[4], b[4]) < 1.6 * s && dist(a[8], b[8]) < 2.0 * s;
 }
-// dua tangan dengan jempol berdekatan = kemungkinan besar sedang membuat hati
-function thumbsClose(px) {
-  if (px.length !== 2) return false;
-  return dist(px[0][4], px[1][4]) < 2.2 * handSize(px[0], px[1]);
+
+// ---------------------------------------------------------------- suara (WebAudio, tanpa file)
+let AC = null, snd = true, lastBeat = 0, lastChime = 0;
+function tone(f, d, ty = "sine", v = .1) {
+  if (!snd || !AC) return;
+  const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+  o.type = ty; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(Math.max(f * .4, 20), t + d);
+  g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.0001, t + d);
+  o.connect(g); g.connect(AC.destination); o.start(); o.stop(t + d);
 }
+const thunder = () => { tone(70, .9, "sawtooth", .18); tone(40, 1.2, "square", .12); };
+$("bS").onclick = () => { snd = !snd; $("bS").textContent = snd ? "Suara ON" : "Suara OFF"; };
+addEventListener("keydown", e => { if (e.key.toLowerCase() === "v") $("bS").onclick(); });
 
 // ---------------------------------------------------------------- efek
 const rnd = (a, b) => a + Math.random() * (b - a);
-const overlay = (color, alpha) => { ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.fillRect(0, 0, W, H); ctx.restore(); };
-
-const rain = { d: null, draw() {
-  if (!this.d) this.d = Array.from({ length: 220 }, () => ({ x: rnd(0, W), y: rnd(0, H), s: rnd(18, 40) }));
+const ov = (c, a) => { ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); ctx.restore(); };
+const rain = { d: null, draw(m) {
+  const n = 220 * m;
+  if (!this.d || this.d.length !== n) this.d = Array.from({ length: n }, () => ({ x: rnd(0, W), y: rnd(0, H), s: rnd(18, 40) }));
   ctx.save(); ctx.strokeStyle = "rgba(220,240,255,.8)"; ctx.lineWidth = 1.2; ctx.beginPath();
-  for (const r of this.d) {
-    r.y += r.s; r.x -= 4;
-    if (r.y > H) { r.y = 0; r.x = rnd(0, W); }
-    ctx.moveTo(r.x, r.y); ctx.lineTo(r.x - 4, r.y + r.s);
-  }
+  for (const r of this.d) { r.y += r.s; r.x -= 4; if (r.y > H) { r.y = 0; r.x = rnd(0, W); } ctx.moveTo(r.x, r.y); ctx.lineTo(r.x - 4, r.y + r.s); }
   ctx.stroke(); ctx.restore();
 } };
-
-const bolt = { pts: null, ttl: 0, flash: 0, draw() {
-  if (this.ttl <= 0 && Math.random() < 0.04) {
-    let x = rnd(W / 6, W * 5 / 6), y = 0; const pts = [[x, y]];
-    while (y < H * 0.85) { x += rnd(-45, 45); y += rnd(25, 60); pts.push([x, y]); }
-    this.pts = pts; this.ttl = 5; this.flash = 1;
+const bolts = []; let flash = 0;
+function mkBolt(x0, y0, x1, y1) {
+  const pts = [[x0, y0]], n = 14;
+  for (let i = 1; i <= n; i++) { const t = i / n; pts.push([x0 + (x1 - x0) * t + (i < n ? rnd(-40, 40) : 0), y0 + (y1 - y0) * t + (i < n ? rnd(-15, 15) : 0)]); }
+  bolts.push({ pts, ttl: 5 }); flash = 1; thunder();
+}
+function drawBolts() {
+  for (const b of bolts) {
+    ctx.save(); ctx.lineJoin = "round"; ctx.beginPath();
+    b.pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.strokeStyle = "#9fd8ff"; ctx.shadowColor = "#9fd8ff"; ctx.shadowBlur = 30; ctx.lineWidth = 8; ctx.stroke();
+    ctx.shadowBlur = 0; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5; ctx.stroke(); ctx.restore(); b.ttl--;
   }
-  if (this.ttl > 0) {
-    ctx.save(); ctx.lineJoin = "round";
-    ctx.beginPath(); this.pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-    ctx.strokeStyle = "rgba(160,220,255,1)"; ctx.shadowColor = "#9fd8ff"; ctx.shadowBlur = 30; ctx.lineWidth = 8; ctx.stroke();
-    ctx.shadowBlur = 0; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5; ctx.stroke();
-    ctx.restore();
-    if (this.flash > 0) { overlay("#fff", 0.35 * this.flash); this.flash -= 0.3; }
-    this.ttl--;
-  }
-} };
-
+  for (let i = bolts.length; i--;) if (bolts[i].ttl <= 0) bolts.splice(i, 1);
+  if (flash > 0) { ov("#fff", .3 * flash); flash -= .3; }
+}
 function heartPath(cx, cy, s) {
   ctx.beginPath();
   for (let i = 0; i <= 28; i++) {
-    const t = i / 28 * Math.PI * 2;
-    const x = 16 * Math.sin(t) ** 3;
+    const t = i / 28 * Math.PI * 2, x = 16 * Math.sin(t) ** 3;
     const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
     i ? ctx.lineTo(cx + x * s / 16, cy + y * s / 16) : ctx.moveTo(cx + x * s / 16, cy + y * s / 16);
   }
   ctx.closePath();
 }
-const hearts = { p: [],
-  spawn(x, y, n = 1) { for (let i = 0; i < n; i++) this.p.push({ x: x + rnd(-25, 25), y, vx: rnd(-.8, .8), vy: rnd(-4.5, -1.5), s: rnd(8, 22), life: 1 }); },
+const hearts = { p: [], spawn(x, y, n = 1) { for (let i = 0; i < n; i++) this.p.push({ x: x + rnd(-25, 25), y, vx: rnd(-.8, .8), vy: rnd(-4.5, -1.5), s: rnd(8, 24), l: 1 }); },
   draw() {
-    const alive = [];
-    ctx.save(); ctx.shadowColor = "#d33cff"; ctx.shadowBlur = 16;
+    const alive = []; ctx.save(); ctx.shadowColor = "#d33cff"; ctx.shadowBlur = 16;
     for (const q of this.p) {
-      q.x += q.vx; q.y += q.vy; q.life -= 0.012;
-      if (q.life > 0 && q.y > -30) {
-        alive.push(q);
-        heartPath(q.x, q.y, q.s);
-        ctx.fillStyle = "#ff78ff"; ctx.fill();
-        ctx.shadowBlur = 0; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; ctx.stroke(); ctx.shadowBlur = 16;
-      }
+      q.x += q.vx; q.y += q.vy; q.l -= .012;
+      if (q.l > 0 && q.y > -30) { alive.push(q); heartPath(q.x, q.y, q.s); ctx.fillStyle = "#ff78ff"; ctx.fill(); }
     }
-    ctx.restore();
-    this.p = alive.slice(-400);
+    ctx.restore(); this.p = alive.slice(-500);
   } };
-
-const confetti = { p: [], cols: ["#ffd700", "#ffa500", "#ffffff", "#ffdc50", "#78c83c"],
-  draw() {
-    for (let i = 0; i < 6; i++) this.p.push({ x: rnd(0, W), y: -10, vx: rnd(-1.5, 1.5), vy: rnd(4, 9), s: rnd(4, 9), c: this.cols[(Math.random() * 5) | 0] });
-    const alive = [];
-    for (const q of this.p) {
-      q.x += q.vx; q.y += q.vy;
-      if (q.y < H + 10) { alive.push(q); ctx.fillStyle = q.c; ctx.fillRect(q.x, q.y, q.s, q.s / 2 + 2); }
-    }
-    this.p = alive.slice(-500);
-  } };
-
-function laserClub(t) {
-  overlay("#3c145a", 0.55);
-  const cols = ["#ff00ff", "#ffff00", "#00ff78", "#3c3cff", "#ff8c00"];
-  const cx = W / 2;
+const fire = [];
+function fireStep(px, m) {
+  for (let i = 0; i < 14 * m; i++) { const a = rnd(0, 6.28); fire.push({ x: W / 2 + Math.cos(a) * W * .2 + rnd(-20, 20), y: H * .6 + Math.sin(a) * H * .3, vx: rnd(-1, 1), vy: rnd(-5, -2), r: rnd(14, 34), l: 1 }); }
+  for (const h of px) for (const q of [0, 5, 9, 13, 17]) if (Math.random() < .5) fire.push({ x: h[q][0], y: h[q][1], vx: rnd(-1, 1), vy: rnd(-6, -3), r: rnd(10, 24), l: 1 });
+  ctx.save(); ctx.globalCompositeOperation = "lighter";
+  for (let i = fire.length; i--;) {
+    const f = fire[i]; f.x += f.vx; f.y += f.vy; f.l -= .03; f.r *= .98;
+    if (f.l <= 0) { fire.splice(i, 1); continue; }
+    ctx.fillStyle = `hsla(${10 + 40 * f.l},100%,${40 + 25 * f.l}%,${f.l * .45})`; ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, 7); ctx.fill();
+  }
+  ctx.restore(); if (fire.length > 900) fire.splice(0, fire.length - 900);
+}
+const smoke = [];
+function smokeStep() {
+  if (Math.random() < .5) smoke.push({ x: rnd(0, W), y: H + 20, vy: rnd(-2, -.8), r: rnd(30, 70), l: 1 });
+  ctx.save();
+  for (let i = smoke.length; i--;) {
+    const s = smoke[i]; s.y += s.vy; s.r += .6; s.l -= .012;
+    if (s.l <= 0) { smoke.splice(i, 1); continue; }
+    ctx.fillStyle = `rgba(200,170,255,${s.l * .12})`; ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
+function disco(t, m) {
+  ov("#3c145a", .5);
+  const cols = ["#ff00ff", "#ffff00", "#00ff78", "#3c3cff", "#ff8c00"], cx = W / 2, n = 8 * m;
   ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.lineWidth = 4;
-  for (let i = 0; i < 10; i++) {
-    const ang = Math.sin(t * 1.6 + i) * 0.9 + (i - 5) * 0.12;
-    ctx.strokeStyle = cols[i % 5]; ctx.shadowColor = cols[i % 5]; ctx.shadowBlur = 14;
+  for (let i = 0; i < n; i++) {
+    const ang = Math.sin(t * 1.6 + i) * .9 + (i - n / 2) * .12;
+    ctx.strokeStyle = ctx.shadowColor = cols[i % 5]; ctx.shadowBlur = 14;
     ctx.beginPath(); ctx.moveTo(cx, 40); ctx.lineTo(cx + Math.tan(ang) * H, H); ctx.stroke();
   }
   ctx.restore();
-  ctx.fillStyle = "#cfcfcf"; ctx.beginPath(); ctx.arc(cx, 40, 28, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#cfcfcf"; ctx.beginPath(); ctx.arc(cx, 40, 28, 0, 7); ctx.fill();
   ctx.strokeStyle = "#777"; ctx.lineWidth = 1;
   for (let k = 0; k < 6; k++) { ctx.beginPath(); ctx.moveTo(cx - 28, 28 + k * 9); ctx.lineTo(cx + 28, 28 + k * 9); ctx.stroke(); }
+  smokeStep();
   const bars = 32, bw = W / bars;
-  for (let i = 0; i < bars; i++) {
-    const bh = (0.5 + 0.5 * Math.sin(t * 6 + i * 0.7)) * rnd(0.4, 1) * H * 0.22;
-    ctx.fillStyle = `hsl(${(i / bars) * 330},100%,55%)`;
-    ctx.fillRect(i * bw + 2, H - bh, bw - 4, bh);
-  }
+  for (let i = 0; i < bars; i++) { const bh = (.5 + .5 * Math.sin(t * 6 + i * .7)) * rnd(.4, 1) * H * .2; ctx.fillStyle = `hsl(${i / bars * 330},100%,55%)`; ctx.fillRect(i * bw + 2, H - bh, bw - 4, bh); }
+  const now = performance.now(); if (now - lastBeat > 470) { lastBeat = now; tone(120, .2, "sine", .25); setTimeout(() => tone(8000, .05, "square", .02), 235); }
 }
-
 function neonHand(px, color) {
-  ctx.save(); ctx.lineCap = "round";
-  ctx.strokeStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 18; ctx.lineWidth = 5;
-  ctx.beginPath(); for (const [a, b] of CONN) { ctx.moveTo(px[a][0], px[a][1]); ctx.lineTo(px[b][0], px[b][1]); } ctx.stroke();
-  ctx.shadowBlur = 0; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
-  ctx.beginPath(); for (const [a, b] of CONN) { ctx.moveTo(px[a][0], px[a][1]); ctx.lineTo(px[b][0], px[b][1]); } ctx.stroke();
-  ctx.fillStyle = color; for (const q of px) { ctx.beginPath(); ctx.arc(q[0], q[1], 4, 0, Math.PI * 2); ctx.fill(); }
-  ctx.restore();
+  ctx.save(); ctx.lineCap = "round"; ctx.strokeStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 18; ctx.lineWidth = 5;
+  const path = () => { ctx.beginPath(); for (const [a, b] of CONN) { ctx.moveTo(px[a][0], px[a][1]); ctx.lineTo(px[b][0], px[b][1]); } ctx.stroke(); };
+  path(); ctx.shadowBlur = 0; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; path();
+  ctx.fillStyle = color; for (const q of px) { ctx.beginPath(); ctx.arc(q[0], q[1], 4, 0, 7); ctx.fill(); } ctx.restore();
+}
+function banner(txt, t) {
+  ctx.save(); ctx.translate(W / 2, H * .2); const s = 1 + .04 * Math.sin(t * 8); ctx.scale(s, s);
+  ctx.font = `900 ${Math.round(H * .1)}px Impact,"Arial Black",sans-serif`; ctx.textAlign = "center"; ctx.lineJoin = "round";
+  ctx.lineWidth = H * .012; ctx.strokeStyle = "#000"; ctx.strokeText(txt, 0, 0); ctx.fillStyle = "#fff"; ctx.fillText(txt, 0, 0); ctx.restore();
+}
+function label(h, a, side) {
+  const x = Math.min(Math.max(h[0][0], W * .14), W * .86), y = Math.min(h[0][1] + H * .07, H * .88);
+  ctx.save(); ctx.textAlign = "center"; ctx.lineJoin = "round"; ctx.lineWidth = 5; ctx.strokeStyle = "#000";
+  const t1 = `${side}: ${a.n} jari | ${NAMES[a.g]}`, t2 = FN.filter((_, i) => a.f[i]).join(", ");
+  ctx.font = `700 ${Math.round(H * .032)}px system-ui,sans-serif`; ctx.strokeText(t1, x, y); ctx.fillStyle = "#b6f23a"; ctx.fillText(t1, x, y);
+  ctx.font = `${Math.round(H * .024)}px system-ui,sans-serif`; ctx.strokeText(t2, x, y + H * .035); ctx.fillStyle = "#7fd0ff"; ctx.fillText(t2, x, y + H * .035); ctx.restore();
 }
 
 // ---------------------------------------------------------------- loop
-let hands = [], lastVT = -1, active = "NONE", miss = 0, fps = 0, lastT = performance.now();
-const t0 = performance.now();
-const NEON = { STORM: "#50c8ff", LOVE: "#ff50ff", CYBERPUNK: "#00ffff", PARTY: "#ffdc00", NONE: "#00ff78" };
-
+let hands = [], lastVT = -1, mode = "NONE", maxM = 1, miss = 0, fps = 0, lastT = performance.now();
+const t0 = performance.now(), BAN = { STORM: "BADAI PETIR", LOVE: "HUJAN CINTA", DISCO: "DISKO LASER", FIRE: "AURA API" };
+const NEON = { STORM: "#50c8ff", LOVE: "#ff50ff", DISCO: "#00ffff", FIRE: "#ffa030", NONE: "#ff4040" };
+const HELP = ["Jempol bawah = hujan + petir | Love jari = hati | Love dua tangan = HUJAN CINTA MAX",
+  "Metal = disko + laser | Telunjuk ke atas = petir jari | Dua telapak terbuka = aura api",
+  "Gestur sama dengan DUA tangan = versi MAX | V = suara | C = kamera | F = layar penuh"];
 function loop() {
   requestAnimationFrame(loop);
   if (video.readyState < 2) return;
-
   if (landmarker && video.currentTime !== lastVT) {
     lastVT = video.currentTime;
-    try { hands = landmarker.detectForVideo(video, performance.now()).landmarks; } catch (e) { hands = []; }
+    try {
+      const r = landmarker.detectForVideo(video, performance.now());
+      hands = r.landmarks.map((l, i) => ({ lm: l, side: (r.handedness[i] && r.handedness[i][0].categoryName === "Left") ? "Kanan" : "Kiri" }));
+    } catch (e) { hands = []; }
   }
-
-  // video (mirror opsional)
-  ctx.save();
-  if (mirror) { ctx.translate(W, 0); ctx.scale(-1, 1); }
-  ctx.drawImage(video, 0, 0, W, H);
-  ctx.restore();
-
-  const px = hands.map(h => h.map(p => [(mirror ? 1 - p.x : p.x) * W, p.y * H]));
-  const gs = hands.map(classify);
-
-  let next = "NONE";
-  const two = handsNear(px) || thumbsClose(px); // dua tangan berdekatan -> jangan baca sebagai jempol
-  if (heartHands(px)) next = "LOVE";
-  else if (gs.includes("ROCK")) next = "CYBERPUNK";
-  // tahan filter beberapa frame supaya tidak berkedip
-  if (next !== "NONE") { active = next; miss = 0; }
-  else if (++miss > 8) { active = "NONE"; }
-
+  ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1); ctx.drawImage(video, 0, 0, W, H); ctx.restore();
+  const px = hands.map(h => h.lm.map(p => [(1 - p.x) * W, p.y * H])), an = hands.map(h => analyse(h.lm));
+  const gs = an.map(a => a.g), two = gs.length === 2 && gs[0] === gs[1];
+  let next = "NONE", mx = two ? 2 : 1;
+  if (heartHands(px)) { next = "LOVE"; mx = 2; }
+  else if (gs.includes("LOVE")) next = "LOVE";
+  else if (gs.includes("METAL")) next = "DISCO";
+  else if (gs.includes("DOWN")) next = "STORM";
+  else if (two && gs[0] === "PALM") next = "FIRE";
+  if (next !== "NONE") { mode = next; maxM = mx; miss = 0; } else if (++miss > 8) mode = "NONE";
   const t = (performance.now() - t0) / 1000;
-  if (active === "STORM") { overlay("#2878b4", 0.45); rain.draw(); bolt.draw(); }
-  else if (active === "LOVE") {
-    overlay("#ff3cbe", 0.35);
-    for (const h of px) for (const i of [4, 8, 12, 16, 20]) hearts.spawn(h[i][0], h[i][1], 1);
-    hearts.draw();
-  } else if (active === "PARTY") { overlay("#ff8c1e", 0.25); confetti.draw(); }
-  else if (active === "CYBERPUNK") laserClub(t);
-  else hearts.p.length = 0;
-
-  for (const h of px) neonHand(h, NEON[active]);
-
-
-  const now = performance.now();
-  fps = 0.9 * fps + 0.1 * (1000 / Math.max(now - lastT, 1)); lastT = now;
-  const bh = Math.round(H * 0.045);
-  ctx.fillStyle = "rgba(0,0,0,.8)"; ctx.fillRect(0, H - bh, W, bh);
-  ctx.font = Math.round(bh * 0.55) + "px system-ui, sans-serif"; ctx.fillStyle = "#fff";
-  ctx.fillText(`FPS: ${Math.round(fps)} | [Async] | [F] Fullscreen | [C] Kamera | ${gs.join(",") || "-"}`, 10, H - bh * 0.3);
+  if (mode === "STORM") { ov("#2878b4", .45); rain.draw(maxM); if (Math.random() < .04 * maxM) mkBolt(rnd(W / 6, W * 5 / 6), 0, rnd(W / 6, W * 5 / 6), H * .8); }
+  else if (mode === "LOVE") {
+    ov("#ff3cbe", .35);
+    px.forEach(h => (maxM > 1 ? [4, 8, 12, 16, 20] : [4, 8]).forEach(i => hearts.spawn(h[i][0], h[i][1], maxM)));
+    if (performance.now() - lastChime > 300) { lastChime = performance.now(); tone(880 + rnd(0, 400), .25, "sine", .05); }
+  } else if (mode === "DISCO") disco(t, maxM);
+  else if (mode === "FIRE") { ov("#a02800", .2); fireStep(px, maxM); }
+  if (mode !== "LOVE") hearts.p.length = 0; else hearts.draw();
+  if (mode === "NONE") { fire.length = 0; smoke.length = 0; }
+  hands.forEach((h, i) => { if (an[i].g === "INDEX" && Math.random() < .25) mkBolt(px[i][8][0], px[i][8][1], px[i][8][0] + rnd(-80, 80), 0); });
+  drawBolts();
+  px.forEach(h => neonHand(h, NEON[mode]));
+  hands.forEach((h, i) => label(px[i], an[i], h.side));
+  if (mode !== "NONE") banner(BAN[mode] + (maxM > 1 ? " MAX!" : ""), t);
+  ctx.save(); ctx.font = `${Math.round(H * .022)}px system-ui,sans-serif`; ctx.fillStyle = "#fff"; ctx.shadowColor = "#000"; ctx.shadowBlur = 4;
+  HELP.forEach((l, i) => ctx.fillText(l, 10, H * .04 + i * H * .03)); ctx.restore();
+  const now = performance.now(); fps = .9 * fps + .1 * (1000 / Math.max(now - lastT, 1)); lastT = now;
+  ctx.font = `${Math.round(H * .024)}px system-ui,sans-serif`; ctx.fillStyle = "#fff"; ctx.shadowColor = "#000"; ctx.shadowBlur = 4;
+  ctx.fillText(`FPS ${Math.round(fps)} | Suara ${snd ? "ON" : "OFF"}`, 10, H - 10);
 }
 </script>
 </body>
